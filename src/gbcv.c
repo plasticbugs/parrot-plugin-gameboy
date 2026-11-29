@@ -557,6 +557,98 @@ GBCV_HOT static void start(gbcv_enc_t *e) {
     e->has_target = true;
 }
 
+#ifdef GBCV_HEAL
+// What the console should hold already, sent again in turn (gbcv.h): one
+// VDP register a list, and a slice of VRAM from where the last list's slice
+// ended, from the encoder's copy as the lists so far have left it. A byte
+// the console read wrong off the cart's bus stays until it is written
+// again. The slice goes round what the picture is made of, 13,184 bytes:
+//   $0000-$1B7F  the patterns, the names at $1800, the sprite table
+//   $2000-$37FF  the colours
+// (The rest of VRAM shows nothing while the sprite table starts $D0.)
+#define HEAL_SPAN0  0x1B80
+#define HEAL_BYTES  (HEAL_SPAN0 + 0x1800)
+#define HEAL_MIN    128            // bytes each list carries, in its vertical blank part, whatever else it has
+#define HEAL_MAX    512            // ...and up to this many with what room it has left
+#define HEAL_END    (FRAME_T / 2)  // that room: until half the frame (a long list stays as long as it was)
+
+// n bytes of the console's VRAM from a, as the lists so far have left it,
+// into d (gbkernel.asm clears it all, then $1B00 = $D0: no sprites); a to
+// a + n inside one span. A slot's 8 bytes at a time.
+GBCV_HOT static void heal_bytes(const gbcv_enc_t *e, uint16_t a, uint8_t *d, int n) {
+    while (n > 0) {
+        int k;
+        if (a < 0x1800 || a >= 0x2000) {   // a slot's patterns, or its colours
+            const uint16_t v = (uint16_t)(a & 0x1FFF);
+            const uint8_t *p = &e->pat[v >> 11][v >> 3 & 255][(a >= 0x2000 ? 8 : 0) + (v & 7)];
+            k = 8 - (v & 7);
+            if (k > n) k = n;
+            if (k == 8) memcpy(d, p, 8);
+            else for (int i = 0; i < k; i++) d[i] = p[i];
+        } else if (a < 0x1B00) {           // the names
+            k = 0x1B00 - a;
+            if (k > n) k = n;
+            memcpy(d, &e->vram_names[a - 0x1800], (size_t)k);
+        } else {                           // the sprite table: $D0, then 0
+            k = n;
+            memset(d, 0, (size_t)k);
+            if (a == 0x1B00) d[0] = 0xD0;
+        }
+        a = (uint16_t)(a + k);
+        d += k;
+        n -= k;
+    }
+}
+
+// the next register, in the vertical blank part (the kernel takes them
+// nowhere else): the kernel's, and R7 the border as the lists have it
+static void heal_reg(gbcv_enc_t *e, list_t *l) {
+    static const uint8_t KERNEL_REGS[8] = {0x02, 0xE0, 0x06, 0xFF, 0x03, 0x36, 0x07, 0x01};
+    const int r = e->heal_reg;
+    e->heal_reg = (uint8_t)((r + 1) & 7);
+    l_reg(l, (uint8_t)r, r == 7 && e->vram_r7 >= 0 ? (uint8_t)e->vram_r7 : KERNEL_REGS[r]);
+}
+
+// up to want bytes of the slice, as runs, while the list has room until end
+// (active: false, the vertical blank part only); returns the bytes sent
+GBCV_HOT static int heal(gbcv_enc_t *e, list_t *l, int want, uint32_t end, bool active) {
+    int sent = 0;
+    while (sent < want) {
+        const int c = e->heal_at;
+        int left;                          // bytes to the end of the span c is in
+        uint16_t a;
+        if (c < HEAL_SPAN0) { a = (uint16_t)c; left = HEAL_SPAN0 - c; }
+        else { a = (uint16_t)(0x2000 + c - HEAL_SPAN0); left = HEAL_BYTES - c; }
+        int n = want - sent;
+        if (n > left) n = left;
+        if (n > 255) n = 255;
+        // what fits: in the vertical blank part, then (if it may) the active one, by end
+        int fit;
+        if (l->vblank) {
+            const int32_t t = (int32_t)VB_LIMIT - (int32_t)l->t - C_RUN_VB - C_END_VB;
+            fit = t < C_BYTE_VB ? 0 : t / C_BYTE_VB;
+            if (!fit && active) {
+                l_end_vblank(l);
+                continue;
+            }
+        } else {
+            const uint32_t lim = end < LIST_LIMIT ? end : LIST_LIMIT;
+            const int32_t t = (int32_t)lim - (int32_t)l->t - C_RUN_ACT - C_END;
+            fit = t < C_BYTE_ACT ? 0 : t / C_BYTE_ACT;
+        }
+        if (n > fit) n = fit;
+        if (n <= 0) break;
+        uint8_t d[255];
+        heal_bytes(e, a, d, n);
+        l_run(l, a, d, n);
+        sent += n;
+        e->stats.healed += (uint32_t)n;
+        e->heal_at = (uint16_t)(c + n == HEAL_BYTES ? 0 : c + n);
+    }
+    return sent;
+}
+#endif
+
 GBCV_HOT size_t gbcv_tv_frame(gbcv_enc_t *e, const uint8_t *psg, int npsg, uint8_t *out) {
     e->now++;
     list_t l = {.b = out, .n = 0, .t = C_START, .data = 0, .vblank = true};
@@ -586,6 +678,11 @@ GBCV_HOT size_t gbcv_tv_frame(gbcv_enc_t *e, const uint8_t *psg, int npsg, uint8
         }
     }
     if (npsg > 0) l_psg(&l, psg, npsg);
+#ifdef GBCV_HEAL
+    // a register and the first of the slice, whatever else the list has
+    heal_reg(e, &l);
+    const int healed = heal(e, &l, HEAL_MIN, 0, false);
+#endif
 
     if (!e->has_target && e->has_latest) {
         e->has_latest = false;
@@ -607,12 +704,19 @@ GBCV_HOT size_t gbcv_tv_frame(gbcv_enc_t *e, const uint8_t *psg, int npsg, uint8
             e->stats.uploads++;
         }
     }
+#ifdef GBCV_HEAL
+    // the rest of the slice, with the room the picture left (its cells first)
+    if (!(e->has_target && e->up_head != e->up_tail)) heal(e, &l, HEAL_MAX - healed, HEAL_END, true);
+#endif
 
     l_end_vblank(&l);
     l.t += C_END;
     l.b[l.n++] = 0;
     e->stats.tv_frames++;
     e->stats.t_used += l.t;
+#ifdef GBCV_HEAL
+    if (l.t > e->stats.t_max) e->stats.t_max = l.t;
+#endif
     return l.n;
 }
 

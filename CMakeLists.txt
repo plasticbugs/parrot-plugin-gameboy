@@ -39,6 +39,9 @@ set_source_files_properties(src/gb.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 target_include_directories(gb PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src ${CMAKE_CURRENT_LIST_DIR} ${PARROTCART_SDK}/midihello)
 # as the cart menu's own Game Boy mode
 target_compile_definitions(gb PRIVATE MINIGB_APU_AUDIO_FORMAT_S16SYS=1 PEANUT_FULL_GBC_SUPPORT=1)
+# GBCV_HEAL: each list sends a register and a slice of VRAM again, so a byte
+# the console read wrong off the bus is gone within about half a second (gbcv.h).
+target_compile_definitions(gb PRIVATE GBCV_HEAL)
 cvframes_use(gb)
 cvframes_serve2(gb)   # core 1's bus loop acts on two samples of the pins that agree (sdk/cvfserve.S)
 cvsd_use(gb)
@@ -46,6 +49,6 @@ cvpsram_use(gb)
 cvpad_use(gb)                               # USB game pads: the port is a host
 pico_enable_stdio_usb(gb 0)
 pico_enable_stdio_uart(gb 0)
-cvcart_plugin(gb ID parrotcart.gameboy NAME "Game Boy" VERSION 0.1.6 BY "Parrot Cart"
+cvcart_plugin(gb ID parrotcart.gameboy NAME "Game Boy" VERSION 0.1.7 BY "Parrot Cart"
               HOME /gb OPENS .gb .gbc USES usb-host psram ICON src/gb_icon.txt FILE_ICON src/gb_file_icon.txt
               README CART-README.md)

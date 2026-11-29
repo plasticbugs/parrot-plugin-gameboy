@@ -1,3 +1,3 @@
-Changes since 0.1.5:
+Changes since 0.1.6:
 
-- Fixes stray tiles and wrong border colours on consoles without the Super Game Module. The cart now answers the console on time while the emulator is busy.
+- Without the Super Game Module the console now and then misreads a byte from the cart and leaves a stray line or a wrong colour on screen. The picture now puts itself right within about half a second, or a second in the busiest games.

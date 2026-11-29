@@ -15,6 +15,20 @@
 //
 // The list is what kernel/gbkernel.asm runs in that frame (format and
 // costs in its header).
+//
+// The console can't be asked what its VRAM holds, and now and then it reads
+// a byte off the cart's bus wrong: a wrong VRAM byte, a wrong register (the
+// border's colour, the mode), or a list misread from that byte on. Nothing
+// writes it again until the picture changes there. Built with -DGBCV_HEAL
+// (the cart's Game Boy plugin), each list writes again some of what the
+// console should hold already: one VDP register a list in turn, and a slice
+// of the patterns, the names, the sprite table ($D0, then 0) and the
+// colours (13,184 bytes) from where the last list's slice ended, 128 bytes
+// in the vertical blank part of every list and up to 512 when the list has
+// room in the first half of the frame. A wrong byte lasts until the slice
+// comes round: about half a second, and under two seconds when every list
+// is full. Without it the lists are the model's (coleco/gbcv), byte for
+// byte, which test/run.sh checks.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -72,6 +86,10 @@ typedef struct {
 typedef struct {
     uint32_t tv_frames, offered, shown, uploads, hits, overflow, clash_rows, index_resets;
     uint64_t t_used;
+#ifdef GBCV_HEAL
+    uint32_t healed;           // bytes sent again as they are (heal())
+    uint32_t t_max;            // the longest list, in T
+#endif
 } gbcv_stats_t;
 
 typedef struct {
@@ -108,6 +126,12 @@ typedef struct {
     bool prev_ok, prev_colours;
     uint32_t prev[GBCV_CELLS][8];
     uint8_t prev_clash[GBCV_CELLS];
+#ifdef GBCV_HEAL
+    // what the console should hold, sent again in turn (gbcv.c's heal()):
+    // where the next slice of VRAM starts, and the register sent next
+    uint16_t heal_at;
+    uint8_t heal_reg;
+#endif
 } gbcv_enc_t;
 
 void gbcv_init(gbcv_enc_t *e, const gbcv_look_t *look);
