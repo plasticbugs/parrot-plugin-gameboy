@@ -41,6 +41,7 @@ A second pad controls the game too.
 - Game Boy Color support from Peanut-GB's cgb branch, by froggestspirit, adapted by Tomas Vecera.
 - minigb_apu by Alex Baines and Mahyar Koshkouei, from Peanut-GB's examples, under the MIT license.
 - TinyUSB by Ha Thach, under the MIT license. The source is at https://github.com/hathach/tinyusb
+- OGX-Mini's Xbox pad drivers by wiredOpposite, OpenStickCommunity, Jason Skuby and Ryan Wendland, under the MIT license. The source is at https://github.com/wiredopposite/OGX-Mini
 - The plugin itself is by Parrot Cart.
 
 ## Build it yourself
