@@ -44,6 +44,8 @@ A second pad controls the game too.
 - OGX-Mini's Xbox pad drivers by wiredOpposite, OpenStickCommunity, Jason Skuby and Ryan Wendland, under the MIT license. The source is at https://github.com/wiredopposite/OGX-Mini
 - The plugin itself is by Parrot Cart.
 
+Game Boy and Game Boy Color are trademarks of their owners. This plugin isn't made or approved by them.
+
 ## Build it yourself
 
 You need the Raspberry Pi Pico SDK 2.1.1, an Arm GNU toolchain, CMake,
