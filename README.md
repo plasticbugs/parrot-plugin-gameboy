@@ -4,7 +4,7 @@ This plugin plays Game Boy and Game Boy Color games on the ColecoVision.
 
 ## Setup
 
-Copy `GB.CVP` into the `/PLUGINS` folder on the card. Put your `.gb` and `.gbc` files in `/gb`, or anywhere else on the card. Pick one in the menu to play it.
+Copy `GB.CVP` into the `/PLUGINS` folder on the card. Put your `.gb` and `.gbc` files in `/Game Boy` or `/Game Boy Color`, or anywhere else on the card. Pick one in the menu to play it.
 
 USB pads need a powered hub on the cart's USB port, because the cart can't power them. A Switch Pro Controller or a plain HID pad works.
 
