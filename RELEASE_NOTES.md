@@ -1,7 +1,9 @@
-Changes since 0.1.6:
+Changes since 0.1.9:
 
-- Fixes the full-screen flashes and most of the stray lines on consoles without the Super Game Module.
-- When the console misreads a byte from the cart, the stray line or wrong colour it leaves now goes away by itself within about half a second, or a second in the busiest games.
-- More USB pads work: Xbox 360, Xbox One and Series pads, and the Logitech F310 in either mode. Pads that showed up but never sent their buttons work now too. The Xbox pad support is ported from OGX-Mini (MIT).
+- The Switch 2 Pro Controller works, plugged in with a cable.
+- New USB pads work as soon as the cart's firmware knows them (firmware 1.17 and later), without a new version of this plugin.
+- When the cart's light is turned off in the menu (firmware 1.18), it stays off while you play.
+- Files stored on the card in more than 1,024 pieces open now.
+- The plugin's folder on the card is /Game Boy now (it was /gb). Games still open from anywhere on the card, and saves stay next to the game.
 
-Source: https://github.com/plasticbugs/parrot-plugin-gameboy/tree/v0.1.9
+Source: https://github.com/plasticbugs/parrot-plugin-gameboy/tree/v0.1.10
