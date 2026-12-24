@@ -16,7 +16,10 @@
 //     while its byte stays out, and one that isn't costs its read nothing:
 //     the sample that differed is served at once;
 //   - a header read ($8000) is RESET only if it holds for HCONFIRM samples
-//     more, a second or more after the loop started.
+//     more, a second or more after the loop started. Once core 0 has the
+//     console going round from RST 0 to the BIOS (cvhome.h), the two samples
+//     that showed it are enough: a Collectorvision Phoenix's read is about
+//     280 ns, too short for HCONFIRM (test/cvshort_sim.py).
 //
 // The loop's turn is cvserve.S's to the cycle (26: the lookup is 9 here
 // too), so what the console has shown of that loop (CVBUS, Mappy and
@@ -56,7 +59,7 @@
 #define S_TSERVE     20                    // when the loop started (timerawl)
 #define S_UNSEL      24                    // looked like a select, wasn't
 #define S_EARLY      28                    // selects taken as their read ended
-#define S_UNHDR      32                    // looked like $8000, wasn't
+#define S_UNHDR      32                    // looked like $8000, wasn't (top bit set: take it anyway)
 
 #define CONFIRM      3                     // samples a select must hold for after the two that showed it
 #define HCONFIRM     5                     // ...a header read ($8000), 5 cycles apart
@@ -257,8 +260,10 @@ cvf_serve2:
         pop     {r4, r5, r6, r7, r8, r9, r10, r11, pc}
 29:     ldr     r2, [r11, #S_UNHDR]
         adds    r2, #1
+        bmi     28f                         // UNHDR_ANY (cvframes.c): the console is going round from RST 0
         str     r2, [r11, #S_UNHDR]
         mov     r0, r1
         b       2b
+28:     pop     {r4, r5, r6, r7, r8, r9, r10, r11, pc}
         .ltorg
         .size   cvf_serve2, . - cvf_serve2
