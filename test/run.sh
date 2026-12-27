@@ -10,3 +10,7 @@ cc -O1 -g -std=gnu11 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -W
     -I"$here" -I"$here/src" -o "$out/flicker_test" \
     "$here/test/flicker_test.c" "$here/src/gbcv.c" "$here/vendor/minigb_apu/minigb_apu.c" -lm
 "$out/flicker_test"
+python3 "$here/test/mkzip.py" "$out/zips"
+cc -O1 -g -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I"$here/src" -I"$here/sdk/firmware/revc/sdk" -o "$out/zip_test" "$here/test/zip_test.c" "$here/src/gbzip.c"
+"$out/zip_test" "$out/zips" 300

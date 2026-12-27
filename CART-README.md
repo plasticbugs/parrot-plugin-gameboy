@@ -6,6 +6,10 @@ This plugin plays Game Boy and Game Boy Color games on the ColecoVision.
 
 Copy `GB.CVP` into the `/PLUGINS` folder on the card. Put your `.gb` and `.gbc` files in `/Game Boy` or `/Game Boy Color`, or anywhere else on the card. Pick one in the menu to play it.
 
+A `.zip` file works too. The plugin plays the first Game Boy game inside, up to 8 MB. Zips in `/Game Boy`, and in folders inside it, open right away. Anywhere else, `/Game Boy Color` too, the menu may ask which plugin to open the zip with. Pick Game Boy. To skip that question for Color games, put their zips in a folder inside `/Game Boy`, such as `/Game Boy/Color`.
+
+A zip takes a little longer to start, because the cart unpacks it each time.
+
 USB pads need a powered hub on the cart's USB port, because the cart can't power them. A Switch Pro Controller or a plain HID pad works.
 
 ## Controls
@@ -34,6 +38,8 @@ A second pad controls the game too.
 
 - Battery saves go next to the game, with the same name, so `Zelda.gb` saves to `Zelda.sav`. Other emulators use the same files. The cart writes them as the game changes them and when you press RESET.
 - A save state holds the whole Game Boy. It goes next to the game as a `.state` file, one for each game.
+- A zip's saves go by the zip's name. `Zelda.zip` and `Zelda.gb` in the same folder share `Zelda.sav` and `Zelda.state`.
+- If you move a game to another folder, move its `.sav` and `.state` files with it.
 - While you hold 7 or 9, the border turns yellow. Then it turns green when the state is saved, cyan when it's loaded, or red if it didn't work.
 
 ## Credits

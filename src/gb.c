@@ -1,5 +1,5 @@
 // gb -- Game Boy and Game Boy Color games on the ColecoVision: pick a .gb or
-// .gbc on the card in the menu and press A. Peanut-GB runs it on the cart
+// .gbc (or a .zip with one in it) on the card in the menu and press A. Peanut-GB runs it on the cart
 // and gbcv sends each picture and the sound to the console as the Game Boy
 // kernel's frame lists: the menu's own Game Boy mode (sdplayer.c) as a
 // plugin, with USB game pads. RESET goes back to the menu.
@@ -13,7 +13,10 @@
 // mallocs). The Game Boy's state (49K with Color support) goes there, then
 // the ROM if it fits (rounded up to a power of two, as Peanut-GB masks its
 // addresses); else the ROM goes in the PSRAM and is read through the XIP
-// cache, which is the PSRAM's alone (this plugin runs from SRAM).
+// cache, which is the PSRAM's alone (this plugin runs from SRAM). A ROM of
+// 64K fits in SRAM with about 1K to spare: test/run.sh checks that it does.
+// A .zip's game is unpacked straight to where it's played from (gbzip.c),
+// working in the Game Boy's state and the cart RAM, which aren't used yet.
 //
 // The controller: joystick = D-pad, left fire = B, right fire = A, # =
 // Start, * = Select; keypad 1-5 pick the look; 6 turns the flicker blending
@@ -36,6 +39,7 @@
 // where it was.
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "pico/stdlib.h"
 #include "hardware/watchdog.h"
@@ -48,6 +52,7 @@
 #include "font8.h"
 #include "gbkernel.h"
 #include "gbplay.h"
+#include "gbzip.h"
 #include "handoff.h"
 
 #define OPEN_US        20000        // serve the console this long before the card's (blocking) start
@@ -178,6 +183,7 @@ static void serve_for(uint32_t us) {
 }
 
 static void __attribute__((noreturn)) fail(const char *why, const char *more, const char *menu_note) {
+    bar = -1;                       // (it's drawn where the reason goes)
     message("IT CAN'T RUN", why, more);
     cvf_note(menu_note);
     serve_for(0);
@@ -198,30 +204,69 @@ static const char *fs_why(int r) {
 // ---- the ROM ------------------------------------------------------------------------
 
 static const uint8_t *rom;
+static uint32_t rom_n;              // its size (a zip's game: unpacked)
 static bool colour_game;
+static uint8_t sec_buf[512] __attribute__((aligned(4)));   // a sector: the ROM's, then the saves'
+static uint8_t *load_to;            // SRAM, or NULL: the PSRAM
 
-// the file into SRAM (dst) or the PSRAM (dst NULL), a sector between TV frames
-static void load_rom(uint8_t *dst) {
-    static uint32_t sec[128];
-    uint32_t n = (uint32_t)file.size, last_pc = 101;
-    for (uint32_t at = 0; at < n; at += 512) {
-        uint32_t lba = fs_lba(&fs, at / 512);
-        if (!lba || !cvsd_read(lba, (uint8_t *)sec)) fail("A CARD READ FAILED", NULL, "GB: a card read failed");
-        if (dst) memcpy(dst + at, sec, 512);   // (the buffer is a power of two, 32K at least)
-        else {
-            volatile uint32_t *d = CVPSRAM_UNCACHED + at / 4;
-            for (int i = 0; i < 128; i++) d[i] = sec[i];
-        }
-        uint32_t pc = (uint32_t)((uint64_t)at * 100 / n);
-        if (pc / 5 != last_pc / 5) {
-            last_pc = pc;
-            bar = (int)pc;
-            message("LOADING", NULL, NULL);
-        }
-        if (new_frame()) send_message_frame();
+static void tick(void) { if (new_frame()) send_message_frame(); }
+
+// 512 bytes of the ROM (the last ones of an odd size: rounded up to a word)
+static void rom_put(uint32_t at, const uint8_t *p, uint32_t n) {
+    if (load_to) memcpy(load_to + at, p, n);   // (the buffer is a power of two, 32K at least)
+    else {
+        volatile uint32_t *d = CVPSRAM_UNCACHED + at / 4;
+        const uint32_t *w = (const uint32_t *)(const void *)p;
+        for (uint32_t i = 0; i < (n + 3) / 4; i++) d[i] = w[i];
     }
-    if (!dst) xip_cache_invalidate_all();
-    bar = -1;
+}
+
+static void progress(uint32_t at, const char *what) {
+    uint32_t pc = (uint32_t)((uint64_t)at * 100 / rom_n);
+    if (bar >= 0 && pc / 5 == (uint32_t)bar / 5) return;
+    bar = (int)pc;
+    message(what, NULL, NULL);
+}
+
+static void check_rom(const uint8_t *hdr) {   // the first 0x150 bytes: a game this can run?
+    const char *why = "";
+    if (rom_n >= 0x150 && gbplay_check(hdr, rom_n, &why)) return;
+    char n1[33];
+    snprintf(n1, sizeof n1, "GB: %.28s", why);
+    fail(why, NULL, n1);
+}
+
+// the file into SRAM or the PSRAM, a sector between TV frames
+static void load_rom(void) {
+    for (uint32_t at = 0; at < rom_n; at += 512) {
+        uint32_t lba = fs_lba(&fs, at / 512);
+        if (!lba || !cvsd_read(lba, sec_buf)) fail("A CARD READ FAILED", NULL, "GB: a card read failed");
+        rom_put(at, sec_buf, 512);
+        progress(at, "LOADING");
+        tick();
+    }
+}
+
+// ---- a .zip's game (gbzip.c) --------------------------------------------------------
+
+static gbzip_t zip;
+
+static void zip_check(int r) {
+    static const struct { const char *l1, *l2, *note; } t[] = {
+        [GBZIP_CARD] = {"A CARD READ FAILED", NULL, "GB: a card read failed"},
+        [GBZIP_NONE] = {"NO GAME BOY GAME IN THE ZIP", NULL, "GB: no game in the zip"},
+        [GBZIP_BAD] = {"THE ZIP IS DAMAGED", "COPY IT AGAIN", "GB: the zip is damaged"},
+        [GBZIP_LOCKED] = {"THE ZIP HAS A PASSWORD", NULL, "GB: the zip has a password"},
+        [GBZIP_METHOD] = {"CAN'T READ THIS KIND OF ZIP", "MAKE A PLAIN ZIP", "GB: can't read this kind of zip"},
+        [GBZIP_BIG] = {"THE GAME IS TOO BIG", "8 MB IS THE MOST", "GB: the game is over 8 MB"},
+    };
+    if (r != GBZIP_OK) fail(t[r].l1, t[r].l2, t[r].note);
+}
+
+static void zip_put(uint32_t at, const uint8_t *p, uint32_t n) {
+    if (!at) check_rom(p);
+    rom_put(at, p, n);
+    progress(at, "UNPACKING");
 }
 
 // ---- saves (sdplayer.c's Game Boy saves, on the plugin's card) ----------------------
@@ -247,7 +292,7 @@ static uint32_t sav_writes, sav_fails, st_saves, st_loads, st_fails;
 static int gb_req;                  // a state request, done once the console shows COL_BUSY
 static uint32_t gb_req_frame;
 static char sav_msg[80] = "";
-static uint8_t sav_buf[512] __attribute__((aligned(4)));
+#define sav_buf sec_buf
 
 // the card: the one the game came from, mounted (card_watch)
 static bool card_here = true, card_tried;
@@ -575,40 +620,48 @@ int main(void) {
         memcpy(path, b->path, sizeof path);
         const char *slash = strrchr(path, '/');
         snprintf(name, sizeof name, "%s", slash ? slash + 1 : path);
-        char *dot = strrchr(name, '.');   // the title without .gb / .gbc
+        char *dot = strrchr(name, '.');   // the title without .gb, .gbc or .zip
         if (dot && dot != name) *dot = 0;
         size_t d = slash ? (size_t)(slash - path) : 0;
         memcpy(gb_dir, path, d);
         gb_dir[d] = 0;
     }
-    message(path[0] ? "STARTING" : NULL, path[0] ? NULL : "OPEN A .GB OR .GBC FILE FROM THE MENU", NULL);
+    message(path[0] ? "STARTING" : NULL, path[0] ? NULL : "OPEN A .GB, .GBC OR .ZIP FILE FROM THE MENU", NULL);
     serve_for(OPEN_US);
-    if (!path[0]) fail("OPEN A .GB OR .GBC FILE FROM THE MENU", NULL, NULL);
+    if (!path[0]) fail("OPEN A .GB, .GBC OR .ZIP FILE FROM THE MENU", NULL, NULL);
 
     int r = cvsd_open_launched(&fs, b, true, &file);   // (blocks up to 1.5 s: the last list runs again meanwhile)
     if (r != FS_OK) fail(fs_why(r), NULL, "GB: the file couldn't be read");
     uint32_t lba = fs_lba(&fs, 0);
-    static uint8_t hdr[512] __attribute__((aligned(4)));
-    if (!lba || !cvsd_read(lba, hdr)) fail("A CARD READ FAILED", NULL, "GB: a card read failed");
-    const char *why = "";
-    if (file.size < 0x150 || !gbplay_check(hdr, (uint32_t)file.size, &why)) {
-        char n1[33];
-        snprintf(n1, sizeof n1, "GB: %.28s", why);
-        fail(why, NULL, n1);
+    if (!lba || !cvsd_read(lba, sec_buf)) fail("A CARD READ FAILED", NULL, "GB: a card read failed");
+    const char *ext = strrchr(path, '.'), *why;   // (a long path can be cut short: then by its first bytes)
+    const bool zipped = (ext && !strcasecmp(ext, ".zip")) ||
+                        (!memcmp(sec_buf, "PK\3\4", 4) && !gbplay_check(sec_buf, 0x8000, &why));
+    if (zipped) {
+        message("UNPACKING", NULL, NULL);
+        zip_check(gbzip_find(&fs, sec_buf, file.size, &zip, tick));
+        rom_n = zip.size;
+    } else {
+        rom_n = file.size > UINT32_MAX ? UINT32_MAX : (uint32_t)file.size;
+        check_rom(sec_buf);
     }
     void *gb_mem = take((uint32_t)gbplay_gb_size());
     if (!gb_mem) fail("NO ROOM FOR THE GAME BOY", NULL, "GB: no room for its state");
     uint32_t pow2 = 0x8000;
-    while (pow2 < file.size) pow2 <<= 1;
+    while (pow2 < rom_n) pow2 <<= 1;
     uint8_t *sram = take(pow2);
     if (!sram && !cvpsram_init()) fail("THE PSRAM DIDN'T ANSWER", "(THE ROM NEEDS IT)", "GB: the PSRAM didn't answer");
     watchdog_enable(WATCHDOG_MS, true);
-    load_rom(sram);
+    load_to = sram;
+    if (zipped) zip_check(gbzip_unpack(&zip, gb_mem, cart_ram, zip_put, tick));
+    else load_rom();
+    bar = -1;
+    if (!sram) xip_cache_invalidate_all();
     rom = sram ? sram : CVPSRAM_CACHED;
     colour_game = gbplay_colour(rom);
 
     message("STARTING", NULL, NULL);
-    if (!gbplay_init(rom, (uint32_t)file.size, cart_ram, -1, gb_mem)) fail("PEANUT-GB REFUSED IT", NULL, "GB: Peanut-GB refused it");
+    if (!gbplay_init(rom, rom_n, cart_ram, -1, gb_mem)) fail("PEANUT-GB REFUSED IT", NULL, "GB: Peanut-GB refused it");
     gbplay_clock = us_clock;
     saves_start();
     snprintf(note, sizeof note, "GB: %.28s", sav_msg);

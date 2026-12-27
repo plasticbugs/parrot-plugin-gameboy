@@ -1,5 +1,5 @@
 # Game Boy: Game Boy and Game Boy Color games on the ColecoVision. Pick a
-# .gb or .gbc in the menu and press A: Peanut-GB runs it on the cart, and
+# .gb or .gbc (or a .zip with one in it) in the menu and press A: Peanut-GB runs it on the cart, and
 # gbcv sends each picture and the sound to the console as the Game Boy
 # kernel's lists. RESET goes back to the menu.
 #
@@ -32,8 +32,9 @@ set(BUILD_EPOCH 1795867200)
 set(CMAKE_C_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_EPOCH})
 set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_EPOCH})
 
-add_executable(gb src/gb.c src/gbcv.c src/gbplay.c vendor/minigb_apu/minigb_apu.c)
+add_executable(gb src/gb.c src/gbcv.c src/gbplay.c src/gbzip.c vendor/minigb_apu/minigb_apu.c)
 set_source_files_properties(src/gb.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+set_source_files_properties(src/gbzip.c PROPERTIES COMPILE_OPTIONS "-Os;-Wall;-Wextra")   # (small: a 64K game has to fit in SRAM beside all this)
 # src/ for the plugin's own headers, and this directory for gbplay.c's
 # "vendor/..." includes
 target_include_directories(gb PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src ${CMAKE_CURRENT_LIST_DIR} ${PARROTCART_SDK}/midihello)
@@ -47,8 +48,10 @@ cvframes_serve2(gb)   # core 1's bus loop acts on two samples of the pins that a
 cvsd_use(gb)
 cvpsram_use(gb)
 cvpad_use(gb)                               # USB game pads: the port is a host
+# Nothing here prints a fraction: 3K less, for a 64K game's room in SRAM.
+target_compile_definitions(gb PRIVATE PICO_PRINTF_SUPPORT_FLOAT=0 PICO_PRINTF_SUPPORT_EXPONENTIAL=0)
 pico_enable_stdio_usb(gb 0)
 pico_enable_stdio_uart(gb 0)
-cvcart_plugin(gb ID parrotcart.gameboy NAME "Game Boy" VERSION 0.1.12 BY "Parrot Cart"
-              HOME "/Game Boy" OPENS .gb .gbc USES usb-host psram ICON src/gb_icon.txt FILE_ICON src/gb_file_icon.txt
+cvcart_plugin(gb ID parrotcart.gameboy NAME "Game Boy" VERSION 0.1.13 BY "Parrot Cart"
+              HOME "/Game Boy" OPENS .gb .gbc .zip USES usb-host psram ICON src/gb_icon.txt FILE_ICON src/gb_file_icon.txt
               README CART-README.md)

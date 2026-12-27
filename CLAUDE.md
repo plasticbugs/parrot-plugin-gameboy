@@ -26,8 +26,12 @@ and the sound is minigb_apu (`vendor/`, THIRD-PARTY.md).
 ## Layout
 
 - `src/`: the plugin's code, and its icons (`*_icon.txt`, drawn as text).
-- `test/run.sh`: tests of the flicker blending on made-up pictures, no ROM
-  needed. What it does and why is in `src/gbplay.c`, "what flickers".
+- `test/run.sh`: tests of the flicker blending on made-up pictures, and of
+  zips (`src/gbzip.c`) with ROMs of our own. No game needed. What the
+  blending does and why is in `src/gbplay.c`, "what flickers".
+- `test/plugin.sh [FAT32|ExFAT]`: the whole plugin on a Mac, through
+  `test/gb_host.c`: plain and zipped games from a card image, saves, states
+  and the messages. Build the plugin first, so it uses the real free RAM.
 - `vendor/`: the emulator or engine, as vendored from upstream. Keep changes
   there small and listed in THIRD-PARTY.md.
 - `sdk/`: a copy of the Parrot Cart SDK, from the commit in `sdk/SOURCE.txt`.
@@ -58,7 +62,7 @@ in CMakeLists.txt sets SOURCE_DATE_EPOCH for that. Another GCC makes a
 different file. It may work, but it won't match the release.
 
 To try it, copy `build/GB.CVP` into `/PLUGINS` on the card, and games (`.gb`,
-`.gbc`) anywhere on the card. Then start it from the cart's menu. RESET on the
+`.gbc`, `.zip`) anywhere on the card. Then start it from the cart's menu. RESET on the
 console goes back to the menu.
 
 ## Releases
@@ -89,6 +93,12 @@ console goes back to the menu.
 
 ## Notes
 
+- A 64 KB game runs from SRAM, and has under 1 KB to spare there. If the
+  plugin grows past that, those games run from the slower PSRAM.
+  `test/plugin.sh` fails if one does.
+- `.zip` in `OPENS`: the menu gives a file in a home folder to that home's
+  plugins alone, and a plugin has one home. So `/Game Boy` zips open here,
+  and zips outside every home show a list of all the plugins that open them.
 - Saves go next to the game, as `.sav` (battery RAM) and `.state` (save
   states).
 
