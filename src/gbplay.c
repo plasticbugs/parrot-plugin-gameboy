@@ -41,7 +41,14 @@ void audio_write(uint16_t addr, uint8_t val) GBCV_HOT;
 #define GB_HZ  4194304ull
 #define TV_T   59736ull
 #define Z80_HZ 3579545ull
+// what runs once a frame: small rather than quick
+#if defined(__GNUC__) && !defined(__clang__)
+#define SMALL __attribute__((optimize("Os"), noinline))
+#else
+#define SMALL __attribute__((noinline))
+#endif
 #define MAX_CATCHUP 3            // Game Boy frames in one TV frame, at most
+#define MAX_CATCHUP_BG 4         // and in a game with two backgrounds, blended (below)
 
 gbplay_stats_t gbplay_stats;
 uint32_t (*gbplay_clock)(void);
@@ -141,9 +148,14 @@ static struct {
     uint16_t at[2];                       // SCX and SCY, the last two
     uint32_t sum[2];                      // a sum of its pixels, the last two (0: not made)
 } bg_was[GBCV_H];
+static uint32_t since_missed;             // frames drawn since one that was not (2: or more)
+static int bg_near = 4;                   // how far one of them scrolls in two frames, or in four with one missed
 static uint32_t bg_proof, bg_layers;      // lines so far in this frame, and frames left, that show two backgrounds
 static bool blend_new = true;             // no frame before this one to go by
 static uint32_t blended;                  // frames left of BLEND_KEEP
+static uint16_t io_was[2];                // LCDC and BGP as the last two frames ended, drawn or not
+static bool two_was;                      // two backgrounds, by the last list
+static uint32_t io_turns;                 // frames in a row they went back and forth
 static uint32_t behind, no_time;          // lists in a row with the most frames due, and frames left with no extra ones drawn
 
 // each byte's bit 7 in w, over the whole byte
@@ -169,7 +181,7 @@ GBCV_HOT static bool bg_turns(const struct gb_s *g, const uint8_t *px, unsigned 
     uint32_t *s = bg_was[line].sum, sum = 0;
     const bool turns = !blend_new && now == w[1] && w[0] == w[2] && now != w[0];
     if (turns) {
-        if (apart(at, a[1]) <= 4 && apart(at, a[0]) >= 8) bg_proof++;
+        if (apart(at, a[1]) <= bg_near && apart(at, a[0]) >= bg_near + 4) bg_proof++;
         else {
             for (int i = 0; i < GBCV_W; i += 4) {
                 uint32_t v;
@@ -214,6 +226,30 @@ static inline bool nothing(unsigned line, bool bg) {
     if (pgb_sprites_any || blend_new) quiet[line] = 0;
     else if (!q) quiet[line]++;
     return q && quiet[line] && !bg;
+}
+
+// A frame wasn't drawn, in a game that shows two backgrounds in turns: what
+// is kept of the frames before moves on by one, as if it had been like the one
+// two before it. So the next two drawn can be blended as if none was missing.
+SMALL static void one_missed(bool colour) {
+    for (unsigned y = 0; y < GBCV_H; y++) {
+        uint16_t *w = bg_was[y].how, *a = bg_was[y].at;
+        uint32_t *s = bg_was[y].sum;
+        const uint16_t w1 = w[1], a1 = a[1];
+        const uint32_t s1 = s[1];
+        w[2] = w1; w[1] = w[0]; w[0] = w1;
+        a[1] = a[0]; a[0] = a1;
+        s[1] = s[0]; s[0] = s1;
+        if (quiet[y] >= 8) continue;
+        uint16_t *ob = objs[y];
+        uint32_t *d = (uint32_t *)(void *)&gbplay_shades[y * GBCV_W];
+        for (int i = 0; i < GBCV_W / 4; i++) {
+            if (colour) { ob[i] = (uint16_t)(ob[i] << 4 | (ob[i] >> 4 & 15)); continue; }
+            const uint32_t was = d[i];
+            ob[i] = (uint16_t)(ob[i] << 4 | four(was >> 7 & 0x01010101u));
+            d[i] = (was & 0x0F0F0F0Fu) | (was << 1 & 0xE0E0E0E0u) | (was >> 1 & 0x10101010u);
+        }
+    }
 }
 
 GBCV_HOT static void shades_line(unsigned line, const uint8_t *px, bool bg) {
@@ -386,6 +422,24 @@ GBCV_HOT static void draw_line(struct gb_s *g, const uint8_t *px, const uint_fas
     if (line == GBCV_H - 1) drawn = true;
 }
 
+// after each frame, drawn or not
+SMALL static void frame_over(bool was_drawn) {
+    if (was_drawn) blend_new = false;
+    else if (blend_new || !bg_layers) blend_new = true;
+    else
+#if PEANUT_FULL_GBC_SUPPORT
+        one_missed(gbp->cgb.cgbMode);
+#else
+        one_missed(false);
+#endif
+    if (!was_drawn) since_missed = 0;
+    else if (since_missed < 2) since_missed++;
+    bg_near = since_missed < 2 ? 8 : 4;       // (what the next frame is held against may be four before it)
+    if (bg_proof >= 8) bg_layers = BLEND_KEEP;
+    else if (bg_layers) bg_layers--;
+    bg_proof = 0;
+}
+
 // The sound registers: minigb_apu keeps them (what the game reads back);
 // the translator gets each write with its cycle. Peanut-GB's frame ends as
 // line 144 begins, so the cycle within a frame is (LY + 10) mod 154 lines on.
@@ -425,7 +479,8 @@ bool gbplay_init(const uint8_t *r, uint32_t size, uint8_t *cart_ram, int look, v
     memset(gbp, 0, sizeof *gbp);
     pal_ok = false;
     blend_new = true;
-    blended = bg_proof = bg_layers = behind = no_time = 0;
+    blended = bg_proof = bg_layers = behind = no_time = io_turns = 0;
+    two_was = false;
     held_init();
     rom = r;
     rom_size = size;
@@ -482,7 +537,7 @@ void gbplay_look(int lk) {
     pal_ok = false;
 }
 
-size_t gbplay_frame(uint32_t f, uint8_t joy, uint8_t fire, uint8_t key, uint8_t *list) {
+SMALL size_t gbplay_frame(uint32_t f, uint8_t joy, uint8_t fire, uint8_t key, uint8_t *list) {
     gbplay_stats.tv = f;
 
     // the controller: joystick N E S W in bits 0-3, left fire = B, right
@@ -523,33 +578,42 @@ size_t gbplay_frame(uint32_t f, uint8_t joy, uint8_t fire, uint8_t key, uint8_t 
     // the Game Boy, up to the end of this TV frame
     // (less any frames skipped before to catch up)
     uint64_t due = ((uint64_t)f * TV_T * GB_HZ + GB_T * Z80_HZ - 1) / (GB_T * Z80_HZ) - gbplay_stats.slipped;
-    if (due > gbplay_stats.gb_frames + MAX_CATCHUP) {
-        gbplay_stats.slipped += (uint32_t)(due - gbplay_stats.gb_frames - MAX_CATCHUP);
-        due = gbplay_stats.gb_frames + MAX_CATCHUP;
+    const uint32_t most = bg_layers && gbplay_blend ? MAX_CATCHUP_BG : MAX_CATCHUP;
+    const bool lost = due > gbplay_stats.gb_frames + most;
+    if (lost) {
+        gbplay_stats.slipped += (uint32_t)(due - gbplay_stats.gb_frames - most);
+        due = gbplay_stats.gb_frames + most;
     }
     uint32_t (*clk)(void) = gbplay_clock;
     uint32_t t0 = clk ? clk() : 0, t1;
-    behind = due >= gbplay_stats.gb_frames + MAX_CATCHUP ? behind + 1 : 0;
+    // Two backgrounds in turns, the picture taking only frames of one side,
+    // is one of them at a time and now and then the other: far worse than on a
+    // Game Boy. So such a game goes on being blended while it keeps its
+    // speed, with only the last two frames drawn when three or four are due.
+    const bool two = gbplay_blend && (bg_layers || io_turns >= 4);
+    if (two && !two_was) no_time = 0;
+    two_was = two;
+    behind = (two ? lost : due >= gbplay_stats.gb_frames + MAX_CATCHUP) ? behind + 1 : 0;
     if (behind >= 2) { behind = 0; no_time = 600; }
     while (gbplay_stats.gb_frames < due) {
         // catching up: only the last frame is shown, so only it is drawn
         // (Peanut-GB skips a whole frame's lines; the window restarts at LY 0),
         // unless something flickers: the frames blended are the last two.
-        // (To find that out when it's late all the time, eight in a row are
+    // (To find that out when it's late all the time, eight in a row are all the time, eight in a row are
         // drawn now and then. Where three are due twice in a row the game is
         // too slow for more drawing: then for ten seconds it's as it was
         // without the blending, and the game no slower.)
         const bool last = gbplay_stats.gb_frames + 1 == due;
-        gbp->direct.frame_skip = !last && (no_time || (!blended && !(gbplay_blend && gbplay_stats.gb_frames % 96 < 8)));
+        gbp->direct.frame_skip = !last && (no_time || (bg_layers && blended && due - gbplay_stats.gb_frames > 2) || (!blended && !(gbplay_blend && gbplay_stats.gb_frames % (two ? 32 : 96) < 8)));
         if (blended) blended--;
         if (no_time) no_time--;
         gbp->display.frame_skip_count = 0;
         drawn = false;
         gb_run_frame(gbp);
-        blend_new = !drawn;
-        if (bg_proof >= 8) bg_layers = BLEND_KEEP;
-        else if (bg_layers) bg_layers--;
-        bg_proof = 0;
+        const uint16_t io = (uint16_t)((gbp->hram_io[IO_LCDC] & BLEND_BG) | gbp->hram_io[IO_BGP] << 8);
+        io_turns = io == io_was[1] && io != io_was[0] ? io_turns + 1 : 0;
+        io_was[1] = io_was[0]; io_was[0] = io;
+        frame_over(drawn);
         gbplay_stats.gb_frames++;
         frame_base += GB_T;
         if (last_cycle < frame_base) last_cycle = frame_base;

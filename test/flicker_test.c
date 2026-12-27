@@ -22,18 +22,14 @@ static void start(void) {
     held_init();
     blend_new = true;
     blended = bg_proof = bg_layers = 0;
+    since_missed = 2;
+    bg_near = 4;
     gbplay_blend = true;
     g->hram_io[IO_LCDC] = 0x93;
     g->hram_io[IO_BGP] = 0xE4;
 }
 
-// what gbplay_frame() does after a frame
-static void frame_end(void) {
-    blend_new = false;
-    if (bg_proof >= 8) bg_layers = BLEND_KEEP;
-    else if (bg_layers) bg_layers--;
-    bg_proof = 0;
-}
+static void frame_end(void) { frame_over(true); }
 
 static uint8_t pic[GBCV_H][GBCV_W];                // a frame's pixels: a shade, | 0x80 a sprite's
 static void frame(void) {
@@ -111,6 +107,40 @@ static void maps(bool layers, bool scrolled) {
               "two backgrounds: %d %d at frame %d", shown(25, 24), shown(85, 24), f);
         CHECK(shown(103, 93) == 3, "the sprite in front of them: %d", shown(103, 93));
     }
+}
+
+// two backgrounds, once they are seen, with `miss` frames not drawn and then
+// two that are, again and again: the second of the two has both, at any speed
+// a game scrolls them
+static void maps_missed(int miss, int speed, bool colour) {
+    start();
+    if (colour) {
+        gbcv_init(&gbplay_enc, &gbcv_looks[GBCV_LOOK_COLOUR]);
+        g->cgb.cgbMode = 1;
+        pal_ok = false;
+        g->cgb.fixPalette[2] = g->cgb.fixPalette[3] = g->cgb.fixPalette[33] = 0x7FFF;
+    }
+    int seen = 0;
+    for (int f = 0; f < 600; f++) {
+        const int odd = f & 1, k = f < 20 ? miss : (f - 20) % (miss + 2);
+        g->hram_io[IO_LCDC] = odd ? 0x9B : 0x93;
+        g->hram_io[IO_SCY] = (uint8_t)((odd ? 100 : 20) + f * speed / 2);
+        if (k < miss) { frame_over(false); continue; }
+        clear(0);
+        if (odd) box(20, 20, 30, 9, 3);
+        else box(80, 20, 30, 9, 2);
+        box(100, 90, 8, 8, colour ? 33 : 0x83);    // a sprite, in every frame
+        if (f % 2) box(60, 90, 8, 8, colour ? 33 : 0x83);    // and one in every other
+        frame();
+        if (f < 20 || k != miss + 1) continue;
+        seen++;
+        const int a = colour ? 14 : 2, b = colour ? 14 : 1, d = colour ? 15 : 3, m = colour ? 15 : 3;
+        CHECK((gbplay_shades[24 * GBCV_W + 25] & m) == a && (gbplay_shades[24 * GBCV_W + 85] & m) == b,
+              "two backgrounds, %d frames missed, speed %d: %d %d at frame %d", miss, speed, gbplay_shades[24 * GBCV_W + 25] & m, gbplay_shades[24 * GBCV_W + 85] & m, f);
+        CHECK((gbplay_shades[93 * GBCV_W + 103] & m) == d, "a sprite in front of them, %d frames missed", miss);
+        CHECK((gbplay_shades[93 * GBCV_W + 63] & m) == a, "a sprite in every other frame, %d frames missed: %d at frame %d", miss, gbplay_shades[93 * GBCV_W + 63] & m, f);
+    }
+    CHECK(seen > 100, "only %d pictures", seen);
 }
 
 // n sprites side by side on the same lines, the list turned by `by` each frame
@@ -225,6 +255,13 @@ int main(void) {
     maps(true, true);
     maps(true, false);
     maps(false, false);
+    for (int miss = 1; miss <= 2; miss++)
+        for (int speed = 0; speed <= 4; speed++) {
+            maps_missed(miss, speed, false);
+#if PEANUT_FULL_GBC_SUPPORT
+            maps_missed(miss, speed, true);
+#endif
+        }
     ten(10, 0, 10);
     ten(14, 0, 10);                 // always the same ten: as on the Game Boy
     ten(14, 4, 14);                 // in turns: all of them

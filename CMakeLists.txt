@@ -52,6 +52,6 @@ cvpad_use(gb)                               # USB game pads: the port is a host
 target_compile_definitions(gb PRIVATE PICO_PRINTF_SUPPORT_FLOAT=0 PICO_PRINTF_SUPPORT_EXPONENTIAL=0)
 pico_enable_stdio_usb(gb 0)
 pico_enable_stdio_uart(gb 0)
-cvcart_plugin(gb ID parrotcart.gameboy NAME "Game Boy" VERSION 0.1.13 BY "Parrot Cart"
+cvcart_plugin(gb ID parrotcart.gameboy NAME "Game Boy" VERSION 0.1.14 BY "Parrot Cart"
               HOME "/Game Boy" OPENS .gb .gbc .zip USES usb-host psram ICON src/gb_icon.txt FILE_ICON src/gb_file_icon.txt
               README CART-README.md)
