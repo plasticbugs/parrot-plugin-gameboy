@@ -25,6 +25,7 @@
 //   PAD0="from-to:hex;..."   pad 0 plugged in, holding gamepad.h's buttons
 //   CARD_OUT="from-to"       the card out of the slot
 //   NOPSRAM=1                no PSRAM answers
+//   CLOCK=us                 the clock starts here (32 bits of it are seen)
 // Exit status: 3 if a check failed.
 #include <stdio.h>
 #include <stdlib.h>
@@ -167,7 +168,7 @@ static void check_vram(void) {
 
 // ---- the console --------------------------------------------------------------------
 #define TV_US 16688u                             // 262 x 228 T at 3.579545 MHz, near enough
-static uint64_t vnow, next_tv = TV_US;
+static uint64_t vnow, next_tv;
 static uint8_t pub[GBCV_LIST_MAX], last[GBCV_LIST_MAX];
 static size_t pub_n, last_n;
 static bool ready, finishing, reset_due;
@@ -177,7 +178,10 @@ static uint32_t frames;
 static void finish(void);
 
 static void console_frame(void) {
+    static uint32_t was;
     tv++;
+    if (sav_writes != was) printf("the .sav written by TV frame %u\n", tv);
+    was = sav_writes;
     if (ready) { memcpy(last, pub, pub_n); last_n = pub_n; ready = false; }
     static const uint8_t empty[2] = {0, 0};
     const uint8_t *l = last_n ? last : empty;
@@ -308,7 +312,17 @@ static void finish(void) {
         fclose(f);
     }
     printf("RESET at TV frame %u\n", tv);
+    const uint32_t before = sav_writes;
     if (exit_fn) exit_fn();
+    if (sav_writes != before) printf("the .sav written on the way out\n");
+    if (sav_writes && card_here && fs_open(&fs, &sav_file) == FS_OK) {   // the card has what the game has
+        uint32_t k = 0;
+        for (; k < sav_ram / 512; k++) {
+            gbplay_sav_get(k, sav_buf);
+            if (memcmp(img + (size_t)fs_lba(&fs, k) * 512, sav_buf, 512)) break;
+        }
+        printf("the .sav on the card is %s\n", k == sav_ram / 512 ? "the game's" : "NOT THE GAME'S");
+    }
     f = fopen(img_path, "r+b");
     if (!f || fwrite(img, 1, img_size, f) != img_size) { perror(img_path); exit(2); }
     fclose(f);
@@ -362,7 +376,8 @@ int main(int argc, char **argv) {
     blk.file_clus = e.first_clus;
     blk.file_contig = e.contig;
     cvl_seal(&blk);
-    vnow = 0;
+    vnow = getenv("CLOCK") ? strtoull(getenv("CLOCK"), NULL, 0) : 0;
+    next_tv = vnow + TV_US;
     gb_main();
     return 0;
 }

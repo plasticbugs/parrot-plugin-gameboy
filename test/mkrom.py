@@ -7,7 +7,7 @@ and counts frames in its battery RAM."""
 import random, sys
 
 
-def rom(size, seed=1):
+def rom(size, seed=1, burst=False):
     r = random.Random(seed)
     b = bytearray()
     while len(b) < size:                    # data that packs to about half, as games' does
@@ -31,7 +31,7 @@ def rom(size, seed=1):
         "78 ea0020 cb3f e601 ea0030"                        # the bank (MBC5)
         "78 e63f 1e00 cb3f cb1b cb3f cb1b f680 57 210040 0e40"
         "2a 12 13 0d 20fa"                                  # 64 bytes of it, to its tiles
-        "2100a0 34 04"                                      # count in the RAM
+        "2100a0" + ("78 fe20 3001" if burst else "") + "34 04"   # count in the RAM (burst: 32 frames in 256)
         "f044 fe90 28fa")
     code += bytes([0x18, (0x100 + code.index(bytes.fromhex("f044fe9020fa")) - len(code) - 2) & 0xff])
     b[0x150:0x150 + len(code)] = code

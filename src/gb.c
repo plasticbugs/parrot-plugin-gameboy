@@ -398,7 +398,7 @@ static void saves_service(uint32_t now) {
     if (c != sav_seen) {
         sav_seen = c;
         sav_change_t = now;
-        if (!sav_dirty_t) sav_dirty_t = now | 1;
+        if (!sav_dirty_t) sav_dirty_t = (now - 1) | 1;   // (never 0, which is "not dirty", and never after now)
     }
     if (sav_size > sav_ram && now - sav_clock_t > SAV_CLOCK_US) { sav_clock_due = true; sav_clock_t = now; }
     bool due = sav_clock_due || (sav_dirty_t && (now - sav_change_t > SAV_QUIET_US || now - sav_dirty_t > SAV_EVERY_US));
