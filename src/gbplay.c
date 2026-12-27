@@ -144,6 +144,7 @@ static struct {
 static uint32_t bg_proof, bg_layers;      // lines so far in this frame, and frames left, that show two backgrounds
 static bool blend_new = true;             // no frame before this one to go by
 static uint32_t blended;                  // frames left of BLEND_KEEP
+static uint32_t behind, no_time;          // lists in a row with the most frames due, and frames left with no extra ones drawn
 
 // each byte's bit 7 in w, over the whole byte
 static inline uint32_t bytes_of(uint32_t w) { return (w >> 7) * 255u; }
@@ -424,7 +425,7 @@ bool gbplay_init(const uint8_t *r, uint32_t size, uint8_t *cart_ram, int look, v
     memset(gbp, 0, sizeof *gbp);
     pal_ok = false;
     blend_new = true;
-    blended = bg_proof = bg_layers = 0;
+    blended = bg_proof = bg_layers = behind = no_time = 0;
     held_init();
     rom = r;
     rom_size = size;
@@ -528,15 +529,20 @@ size_t gbplay_frame(uint32_t f, uint8_t joy, uint8_t fire, uint8_t key, uint8_t 
     }
     uint32_t (*clk)(void) = gbplay_clock;
     uint32_t t0 = clk ? clk() : 0, t1;
+    behind = due >= gbplay_stats.gb_frames + MAX_CATCHUP ? behind + 1 : 0;
+    if (behind >= 2) { behind = 0; no_time = 600; }
     while (gbplay_stats.gb_frames < due) {
         // catching up: only the last frame is shown, so only it is drawn
         // (Peanut-GB skips a whole frame's lines; the window restarts at LY 0),
         // unless something flickers: the frames blended are the last two.
         // (To find that out when it's late all the time, eight in a row are
-        // drawn now and then.)
+        // drawn now and then. Where three are due twice in a row the game is
+        // too slow for more drawing: then for ten seconds it's as it was
+        // without the blending, and the game no slower.)
         const bool last = gbplay_stats.gb_frames + 1 == due;
-        gbp->direct.frame_skip = !last && !blended && !(gbplay_blend && gbplay_stats.gb_frames % 96 < 8);
+        gbp->direct.frame_skip = !last && (no_time || (!blended && !(gbplay_blend && gbplay_stats.gb_frames % 96 < 8)));
         if (blended) blended--;
+        if (no_time) no_time--;
         gbp->display.frame_skip_count = 0;
         drawn = false;
         gb_run_frame(gbp);
