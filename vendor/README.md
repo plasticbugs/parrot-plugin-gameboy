@@ -70,6 +70,17 @@ Color support compiled out and in, for all three DMG games here over 3,600 TV
 frames; Super Mario Land's and Castlevania's are also unchanged from before
 the merge, and Mega Man II's differ from the frame the overflow first showed.
 
+## Sprites on a crowded line (2026-12-26)
+
+- **Which ten.** A line shows the first ten of its sprites in OAM. Upstream
+  1.3.0 keeps the ten leftmost on a DMG, so in a game that changes OAM's order
+  every frame to share the line out, the same sprites were always missing. Now
+  it's the first ten in OAM, sorted by X after that. MAME agrees on which.
+- **`PEANUT_GB_OBJ_FLAG`.** When it's defined, a DMG sprite's pixels have this
+  bit set in what `lcd_draw_line` gets, and `pgb_dropped` has the pixels of the
+  sprites the line had no room for. gbplay.c uses both for flicker. Nothing in
+  `struct gb_s` changes, so save states still load.
+
 ## Lock-ups fixed for the cart (2026-11-12)
 
 Running 538 Game Boy Color games for a minute each on the Mac, with

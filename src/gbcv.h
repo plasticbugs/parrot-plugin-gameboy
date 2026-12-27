@@ -41,7 +41,7 @@
 #define GBCV_CELLS (GBCV_COLS * GBCV_ROWS)
 #define GBCV_COL0  6
 #define GBCV_ROW0  3
-#define GBCV_LIST_MAX 0x4000   // a list never outgrows its 16K bank
+#define GBCV_LIST_MAX 0x1000   // a list is 58,536 T at most, and no byte of it costs under 23: 2,545 bytes
 
 // on the cart, the per-frame code runs from SRAM: from flash it would share
 // the 16K XIP cache with a ROM held in the PSRAM
@@ -68,6 +68,9 @@ extern const int gbcv_nlooks;
 // fixPalette has it) as a TMS9918 colour (1-15): the nearest one for a
 // colour look, else the look's colour for its shade of grey.
 uint8_t gbcv_map_rgb(const gbcv_look_t *look, uint16_t rgb555);
+
+// the TMS9918 colour halfway between two of a look's, for what flickers
+uint8_t gbcv_mix(const gbcv_look_t *look, uint8_t a, uint8_t b);
 
 // ---- the encoder: pictures to tiles, the pattern cache, the lists -------------
 typedef struct {
@@ -117,6 +120,7 @@ typedef struct {
     uint16_t up_head, up_tail;
 
     uint64_t shown_gb;
+    bool blended;              // the pictures are two frames blended (gbplay.c)
     gbcv_stats_t stats;
 
     // gbcv_offer's memory of the last picture: each 8-pixel row as its two
@@ -136,9 +140,9 @@ typedef struct {
 
 void gbcv_init(gbcv_enc_t *e, const gbcv_look_t *look);
 void gbcv_set_look(gbcv_enc_t *e, const gbcv_look_t *look);
-// shades: 160 x 144, one byte a pixel, 0 (lightest) .. 3
+// shades: 160 x 144, one byte a pixel, 0 (lightest) .. 3 in its low 2 bits
 void gbcv_offer(gbcv_enc_t *e, const uint8_t *shades, uint64_t gb_index);
-// colours: 160 x 144, one byte a pixel, each a TMS9918 colour 1-15
+// colours: 160 x 144, one byte a pixel, each a TMS9918 colour 1-15 in its low 4 bits
 void gbcv_offer_colours(gbcv_enc_t *e, const uint8_t *colours, uint64_t gb_index);
 // this TV frame's list into out (GBCV_LIST_MAX bytes); returns its length
 size_t gbcv_tv_frame(gbcv_enc_t *e, const uint8_t *psg, int npsg, uint8_t *out);

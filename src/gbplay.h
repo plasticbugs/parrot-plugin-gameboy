@@ -68,6 +68,11 @@ enum { GBPLAY_A = 0x01, GBPLAY_B = 0x02, GBPLAY_SELECT = 0x04, GBPLAY_START = 0x
        GBPLAY_RIGHT = 0x10, GBPLAY_LEFT = 0x20, GBPLAY_UP = 0x40, GBPLAY_DOWN = 0x80 };
 void gbplay_buttons(uint8_t held);
 
+// What a game shows on every other frame is blended with the frame before, as
+// the Game Boy's slow LCD does (gbplay.c, "what flickers"). True at the
+// start; keypad 6 turns it off and on.
+extern bool gbplay_blend;
+
 // the look (an index into gbcv_looks), as keypad 1-5 pick it
 void gbplay_look(int look);
 
@@ -135,5 +140,6 @@ bool gbplay_state_done(void);
 extern gbplay_stats_t gbplay_stats;
 extern gbcv_enc_t gbplay_enc;
 // the newest Game Boy picture, 160 x 144 shades (0-3), or for a Color game
-// TMS9918 colours (1-15)
+// TMS9918 colours (1-15), in the low 2 or 4 bits. gbplay.c keeps other things
+// in the bits above.
 extern uint8_t gbplay_shades[GBCV_W * GBCV_H];

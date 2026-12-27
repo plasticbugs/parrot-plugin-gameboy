@@ -209,6 +209,29 @@ uint8_t gbcv_map_rgb(const gbcv_look_t *look, uint16_t rgb) {
     return best;
 }
 
+uint8_t gbcv_mix(const gbcv_look_t *look, uint8_t a, uint8_t b) {
+    if (a == b) return a;
+    if (!look->colour) {                       // both are the look's shades: the one between, or the darker
+        int i = 0, j = 0;
+        while (i < 3 && look->shades[i] != a) i++;
+        while (j < 3 && look->shades[j] != b) j++;
+        return look->shades[(i + j + 1) / 2];
+    }
+    // as light adds up, then the nearest, a change of hue counting for more
+    // than one of lightness (black and white make grey, not a dark red)
+    lab_init();
+    float v[3], o[3], bd = 1e9f;
+    uint8_t best = a;
+    for (int k = 0; k < 3; k++) v[k] = (srgb_lin(RGB[a][k] / 255.0f) + srgb_lin(RGB[b][k] / 255.0f)) / 2;
+    oklab(v[0], v[1], v[2], o);
+    for (int c = 1; c < 16; c++) {
+        const float d0 = o[0] - LAB[c][0], d1 = o[1] - LAB[c][1], d2 = o[2] - LAB[c][2];
+        const float d = d0 * d0 + 2.25f * (d1 * d1 + d2 * d2);
+        if (d < bd) { bd = d; best = (uint8_t)c; }
+    }
+    return best;
+}
+
 // bit 0 of each of 8 shade bytes (w0 = pixels 0-3, w1 = 4-7, little-endian)
 // as one byte, pixel 0 in bit 7: the multiply moves byte i's bit to bit 31-i
 static inline uint8_t gather(uint32_t w0, uint32_t w1) {
@@ -490,7 +513,8 @@ GBCV_HOT void gbcv_offer_colours(gbcv_enc_t *e, const uint8_t *colours, uint64_t
                 uint32_t key = (w0 & 0x0F0F0F0Fu) | (w1 & 0x0F0F0F0Fu) << 4;
                 if (ok && pv[y] == key) continue;
                 pv[y] = key;
-                uint32_t x = (uint32_t)row_cols(px, &cell[y], &cell[8 + y]);
+                const uint32_t in[2] = {w0 & 0x0F0F0F0Fu, w1 & 0x0F0F0F0Fu};
+                uint32_t x = (uint32_t)row_cols((const uint8_t *)in, &cell[y], &cell[8 + y]);
                 cb = (cb & ~(1u << y)) | x << y;
             }
             e->prev_clash[i] = (uint8_t)cb;
@@ -506,13 +530,14 @@ GBCV_HOT void gbcv_offer_colours(gbcv_enc_t *e, const uint8_t *colours, uint64_t
 
 GBCV_HOT static void start(gbcv_enc_t *e) {
     // slots on screen now must not change until the flip
-    static bool busy[3][256], mine[3][256];
+    static uint8_t busy[3][256];           // the cells that show it
+    static uint8_t mine[3][256];           // 1: the new picture's, as it is; 2: written for it
     memset(busy, 0, sizeof busy);
     memset(mine, 0, sizeof mine);
     for (int r = 0; r < GBCV_ROWS; r++)
         for (int c = 0; c < GBCV_COLS; c++)
-            busy[third(r)][e->names[(GBCV_ROW0 + r) * 32 + GBCV_COL0 + c]] = true;
-    for (int t = 0; t < 3; t++) busy[t][0] = true;
+            busy[third(r)][e->names[(GBCV_ROW0 + r) * 32 + GBCV_COL0 + c]]++;
+    for (int t = 0; t < 3; t++) busy[t][0] = 1;
     e->up_head = e->up_tail = 0;
     for (int r = 0; r < GBCV_ROWS; r++) {
         int t = third(r);
@@ -522,7 +547,7 @@ GBCV_HOT static void start(gbcv_enc_t *e) {
             int s = idx_get(e, t, cell);
             if (s >= 0) {
                 e->target_names[i] = (uint8_t)s;
-                mine[t][s] = true;
+                if (!mine[t][s]) mine[t][s] = 1;
                 e->stats.hits++;
                 continue;
             }
@@ -538,13 +563,25 @@ GBCV_HOT static void start(gbcv_enc_t *e) {
                 // which showed wrong cells, and the stale entries piled up
                 // until the index was full and idx_get looped forever.)
                 e->stats.overflow++;
+                // (A blended picture can change in nearly every cell. There, the
+                // slot this very cell shows: the cell is early, not wrong. Or if
+                // others show it too, the cell stays as it is until the next picture.)
+                const int own = e->names[(GBCV_ROW0 + r) * 32 + GBCV_COL0 + c];
+                if (e->blended && own && mine[t][own] != 2) {
+                    if (busy[t][own] > 1 || mine[t][own]) {
+                        e->target_names[i] = (uint8_t)own;
+                        mine[t][own] = 1;
+                        continue;
+                    }
+                    pick = own;
+                } else
                 for (int k = 1; k < 256; k++)    // a third has at most 160 cells: there is one
                     if (!mine[t][k] && (pick < 0 || e->age[t][k] < e->age[t][pick])) pick = k;
             }
             const uint8_t *old = e->pat[t][pick];
             if (idx_get(e, t, old) == pick) idx_del(e, t, old);
             idx_put(e, t, cell, (uint8_t)pick);
-            mine[t][pick] = true;
+            mine[t][pick] = 2;
             e->target_names[i] = (uint8_t)pick;
             gbcv_upload_t *u = &e->uploads[e->up_tail++];
             u->third = (uint8_t)t;

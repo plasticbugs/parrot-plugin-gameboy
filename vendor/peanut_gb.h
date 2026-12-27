@@ -1670,6 +1670,66 @@ static int compare_sprites(const struct sprite_data *const sd1, const struct spr
 }
 #endif
 
+#if defined(PEANUT_GB_OBJ_FLAG) && PEANUT_GB_HIGH_LCD_ACCURACY
+/**
+ * The sprites a line had no room for, on their own: each pixel one of them
+ * would have on the line as drawn (never over a sprite that is drawn), as
+ * lcd_draw_line gets it and | 0x80, or 0. For the front-end, in
+ * lcd_draw_line, when pgb_dropped_any is set.
+ */
+static uint8_t pgb_dropped[LCD_WIDTH];
+static bool pgb_dropped_any;
+/* The line has a sprite in reach, seen or not. For lcd_draw_line too. */
+static bool pgb_sprites_any;
+
+static __attribute__((noinline)) void __gb_draw_dropped(struct gb_s *gb,
+		const uint8_t *pixels, const uint8_t *prio,
+		const uint8_t *list, uint8_t n)
+{
+	const uint8_t tall = gb->hram_io[IO_LCDC] & LCDC_OBJ_SIZE ? 15 : 7;
+
+	memset(pgb_dropped, 0, sizeof pgb_dropped);
+	for(uint8_t i = 0; i < n; i++)
+	{
+		const uint8_t *o = &gb->oam[4 * list[i]];
+		const uint8_t flags = o[3];
+		uint8_t py = gb->hram_io[IO_LY] - o[0] + 16;
+		uint16_t at = VRAM_TILES_1 + (tall == 15 ? o[2] & 0xFE : o[2]) * 0x10;
+
+		if(flags & OBJ_FLIP_Y)
+			py = tall - py;
+#if PEANUT_FULL_GBC_SUPPORT
+		if(gb->cgb.cgbMode)
+			at += (flags & OBJ_BANK) << 10;
+#endif
+		for(uint8_t b = 0; b < 8; b++)
+		{
+			const int x = o[1] - 8 + (flags & OBJ_FLIP_X ? 7 - b : b);
+			const uint8_t c = (gb->vram[at + 2 * py] >> (7 - b) & 1) |
+				(gb->vram[at + 2 * py + 1] >> (7 - b) & 1) << 1;
+
+			if(c == 0 || x < 0 || x >= LCD_WIDTH || pgb_dropped[x])
+				continue;
+#if PEANUT_FULL_GBC_SUPPORT
+			if(gb->cgb.cgbMode)
+			{
+				if(pixels[x] >= 0x20 || ((gb->hram_io[IO_LCDC] & LCDC_BG_ENABLE) &&
+						(prio[x] || (flags & OBJ_PRIORITY)) && (pixels[x] & 3)))
+					continue;
+				pgb_dropped[x] = (((flags & OBJ_CGB_PALETTE) << 2) + c + 0x20) | 0x80;
+				continue;
+			}
+#endif
+			if((pixels[x] & PEANUT_GB_OBJ_FLAG) || ((flags & OBJ_PRIORITY) &&
+					(pixels[x] & 3) != gb->display.bg_palette[0]))
+				continue;
+			pgb_dropped[x] = gb->display.sp_palette[flags & OBJ_PALETTE ? c + 4 : c] | 0x80;
+		}
+	}
+	(void)prio;
+}
+#endif
+
 void __gb_draw_line(struct gb_s *gb)
 {
 	uint8_t pixels[160] = {0};
@@ -1995,6 +2055,9 @@ void __gb_draw_line(struct gb_s *gb)
 		gb->display.window_clear++; // advance window line
 	}
 
+#if defined(PEANUT_GB_OBJ_FLAG) && PEANUT_GB_HIGH_LCD_ACCURACY
+	pgb_dropped_any = pgb_sprites_any = false;
+#endif
 	// draw sprites
 	if(gb->hram_io[IO_LCDC] & LCDC_OBJ_ENABLE)
 	{
@@ -2003,6 +2066,9 @@ void __gb_draw_line(struct gb_s *gb)
 		uint8_t number_of_sprites = 0;
 
 		struct sprite_data sprites_to_render[MAX_SPRITES_LINE];
+#ifdef PEANUT_GB_OBJ_FLAG
+		uint8_t dropped[NUM_SPRITES], number_dropped = 0;
+#endif
 
 		/* Record number of sprites on the line being rendered, limited
 		 * to the maximum number sprites that the Game Boy is able to
@@ -2021,6 +2087,22 @@ void __gb_draw_line(struct gb_s *gb)
 				(gb->hram_io[IO_LCDC] & LCDC_OBJ_SIZE ? 0 : 8) >= OY
 					|| gb->hram_io[IO_LY] + 16 < OY)
 				continue;
+
+			/* The ten are the first ten in OAM, on a DMG too: X only
+			 * says which of them is in front. (Upstream kept the ten
+			 * leftmost, so in a game that takes turns in OAM the same
+			 * sprites were always gone.) */
+			if(number_of_sprites >= MAX_SPRITES_LINE)
+			{
+#ifdef PEANUT_GB_OBJ_FLAG
+				/* The rest aren't drawn, but the front-end can
+				 * ask where they would be (pgb_dropped). */
+				dropped[number_dropped++] = sprite_number;
+				continue;
+#else
+				break;
+#endif
+			}
 
 			struct sprite_data current;
 
@@ -2160,6 +2242,10 @@ void __gb_draw_line(struct gb_s *gb)
 					pixels[disp_x] = (OF & OBJ_PALETTE)
 						? gb->display.sp_palette[c + 4]
 						: gb->display.sp_palette[c];
+#ifdef PEANUT_GB_OBJ_FLAG
+					/* Mark a sprite's pixel, for the front-end. */
+					pixels[disp_x] |= PEANUT_GB_OBJ_FLAG;
+#endif
 #if PEANUT_GB_12_COLOUR
 					/* Set pixel palette (OBJ0 or OBJ1). */
 					pixels[disp_x] |= (OF & OBJ_PALETTE);
@@ -2174,6 +2260,16 @@ void __gb_draw_line(struct gb_s *gb)
 				t2 = t2 >> 1;
 			}
 		}
+#if defined(PEANUT_GB_OBJ_FLAG) && PEANUT_GB_HIGH_LCD_ACCURACY
+		pgb_dropped_any = number_dropped != 0;
+		pgb_sprites_any = number_of_sprites != 0;
+		if(number_dropped)
+#if PEANUT_FULL_GBC_SUPPORT
+			__gb_draw_dropped(gb, pixels, pixelsPrio, dropped, number_dropped);
+#else
+			__gb_draw_dropped(gb, pixels, NULL, dropped, number_dropped);
+#endif
+#endif
 	}
 
 	gb->display.lcd_draw_line(gb, pixels, gb->hram_io[IO_LY]);

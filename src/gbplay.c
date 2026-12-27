@@ -31,6 +31,7 @@ void audio_write(uint16_t addr, uint8_t val) GBCV_HOT;
 #define ENABLE_SOUND 1
 #define ENABLE_LCD 1
 #define PEANUT_GB_12_COLOUR 0
+#define PEANUT_GB_OBJ_FLAG 0x80  // a sprite's pixel, for flicker (below)
 #include "vendor/peanut_gb.h"
 
 // Game Boy and TV frame lengths: 70224 cycles at 4,194,304 Hz, and 262 x 228
@@ -46,7 +47,8 @@ gbplay_stats_t gbplay_stats;
 uint32_t (*gbplay_clock)(void);
 void (*gbplay_on_line)(const uint8_t *px, unsigned line, const uint16_t *palette);
 gbcv_enc_t gbplay_enc;
-uint8_t gbplay_shades[GBCV_W * GBCV_H];
+uint8_t gbplay_shades[GBCV_W * GBCV_H] __attribute__((aligned(4)));
+bool gbplay_blend = true;
 
 static struct gb_s *gbp;       // in the caller's memory (gbplay_init)
 static struct minigb_apu_ctx apu;
@@ -105,8 +107,257 @@ static void on_error(struct gb_s *g, const enum gb_error_e e, const uint16_t a) 
     (void)g; (void)e; (void)a;
     gbplay_stats.errors++;
 }
+
+// ---- what flickers -------------------------------------------------------------------
+// The Game Boy's LCD is slow, so games show things on every other frame and
+// the screen blends them: a second background behind the first (the map
+// picked in LCDC changes every frame), more sprites than fit, shadows you see
+// through. The console doesn't get every frame, and those it does get can all
+// be from the same side of the turn, so half of it would be gone for a second
+// at a time. So what is there on every other frame is shown as the LCD does,
+// halfway between the last two frames:
+//   - a pixel with a sprite in this frame and not in the last, or the other
+//     way around, and the same two frames before that;
+//   - the background of a line whose LCDC (map, tiles, on or off) or BGP goes
+//     back and forth like that. A sprite in front of it is this frame's.
+// A sprite's pixels come and go together. Where some of the four beside each
+// other, or above them, are there when others aren't, it's one with holes or
+// stripes that moves, and it's left alone.
+//
+// It takes four frames in turns to count. A sprite left out of one frame in
+// three or four, or drawn in one in three, stays (held, below). What blinks
+// more slowly, two frames on and two off or more, blinks as it did, and what
+// moves leaves no trail.
+//
+// A pixel in gbplay_shades keeps what this takes above the bits the encoder
+// reads. A DMG game: bits 0-1 the shade shown, 2-3 this frame's own, 4-7 a
+// sprite here in this frame and the three before it (bit 4 this one). A Color
+// game: bits 0-3 the colour shown, 4-7 this frame's own, and objs has the
+// sprites, a nibble a pixel in the same order.
+#define BLEND_BG (LCDC_BG_MAP | LCDC_TILE_SELECT | LCDC_BG_ENABLE | LCDC_WINDOW_ENABLE | LCDC_WINDOW_MAP)
+#define BLEND_KEEP 32                     // frames all drawn after something was blended
+static struct {
+    uint16_t how[3];                      // its LCDC and BGP, the last three frames
+    uint16_t at[2];                       // SCX and SCY, the last two
+    uint32_t sum[2];                      // a sum of its pixels, the last two (0: not made)
+} bg_was[GBCV_H];
+static uint32_t bg_proof, bg_layers;      // lines so far in this frame, and frames left, that show two backgrounds
+static bool blend_new = true;             // no frame before this one to go by
+static uint32_t blended;                  // frames left of BLEND_KEEP
+
+// each byte's bit 7 in w, over the whole byte
+static inline uint32_t bytes_of(uint32_t w) { return (w >> 7) * 255u; }
+
+// how far apart two scroll positions are, the larger of x and y
+static inline int apart(uint16_t a, uint16_t b) {
+    int x = (int8_t)(a - b), y = (int8_t)((a >> 8) - (b >> 8));
+    if (x < 0) x = -x;
+    if (y < 0) y = -y;
+    return x > y ? x : y;
+}
+
+// Is this line's background there on every other frame? A game may also draw
+// one map while it shows the other, which isn't that: both have the same
+// picture. So eight lines of one of the last 32 frames have to show it's two, by
+// where they are scrolled to, or by their pixels: those of two frames ago,
+// and not those of the last one.
+GBCV_HOT static bool bg_turns(const struct gb_s *g, const uint8_t *px, unsigned line) {
+    const uint16_t now = (uint16_t)((g->hram_io[IO_LCDC] & BLEND_BG) | g->hram_io[IO_BGP] << 8);
+    const uint16_t at = (uint16_t)(g->hram_io[IO_SCX] | g->hram_io[IO_SCY] << 8);
+    uint16_t *w = bg_was[line].how, *a = bg_was[line].at;
+    uint32_t *s = bg_was[line].sum, sum = 0;
+    const bool turns = !blend_new && now == w[1] && w[0] == w[2] && now != w[0];
+    if (turns) {
+        if (apart(at, a[1]) <= 4 && apart(at, a[0]) >= 8) bg_proof++;
+        else {
+            for (int i = 0; i < GBCV_W; i += 4) {
+                uint32_t v;
+                memcpy(&v, px + i, 4);
+                sum = (sum ^ v) * 16777619u;
+                sum ^= sum >> 15;
+            }
+            sum |= 1;
+            if (sum == s[1] && s[0] && sum != s[0]) bg_proof++;
+        }
+    }
+    s[1] = s[0]; s[0] = sum;
+    a[1] = blend_new ? at : a[0]; a[0] = at;
+    w[2] = blend_new ? now : w[1];
+    w[1] = blend_new ? now : w[0];
+    w[0] = now;
+    return turns && bg_layers;
+}
+
+// objs, for four pixels at a time: a DMG game's sprites in the four frames
+// before those, or a Color game's in this one and the last three; four bits a
+// frame, the newest lowest, pixel 0 the highest of the four
+static uint16_t objs[GBCV_H][GBCV_W / 4];
+// each byte's bit 0 in w (and nothing else) as four bits, byte 0 the highest
+static inline uint32_t four(uint32_t w) { return (w * 0x08040201u) >> 24 & 15; }
+
+// Is a sprite that isn't here now one that's left out of one frame in three
+// or four, or drawn in one in three? h: a sprite here, bit 0 now, 1 the last
+// frame ... 7.
+static uint8_t held[32];
+static void held_init(void) {
+    memset(held, 0, sizeof held);
+    for (unsigned h = 2; h < 256; h += 2)
+        if ((!((h ^ h >> 3) & 31) && h & 6) || (h & 63) == 54 || (!((h ^ h >> 4) & 15) && (h & 15) == 14)) held[h >> 3] |= (uint8_t)(1u << (h & 7));
+}
+
+// Is there nothing to look for on this line: no sprite in this frame, nor in
+// the eight before it (all that's kept)?
+static uint8_t quiet[GBCV_H];
+static inline bool nothing(unsigned line, bool bg) {
+    const bool q = quiet[line] >= 8;
+    if (pgb_sprites_any || blend_new) quiet[line] = 0;
+    else if (!q) quiet[line]++;
+    return q && quiet[line] && !bg;
+}
+
+GBCV_HOT static void shades_line(unsigned line, const uint8_t *px, bool bg) {
+    uint16_t *ob = objs[line];
+    uint8_t *to = &gbplay_shades[line * GBCV_W];
+    uint32_t *d = (uint32_t *)(void *)to, any = 0;
+    if (nothing(line, bg)) {
+        for (int i = 0; i < GBCV_W / 4; i += 4) {
+            uint32_t w[4];
+            memcpy(w, px + 4 * i, 16);
+            d[i] = (w[0] & 0x03030303u) * 5u;
+            d[i + 1] = (w[1] & 0x03030303u) * 5u;
+            d[i + 2] = (w[2] & 0x03030303u) * 5u;
+            d[i + 3] = (w[3] & 0x03030303u) * 5u;
+        }
+        return;
+    }
+    if (blend_new || !gbplay_blend) {
+        for (int i = 0; i < GBCV_W / 4; i++) {
+            uint32_t w;
+            memcpy(&w, px + 4 * i, 4);
+            d[i] = (w & 0x03030303u) * 5u | (bytes_of(w & 0x80808080u) & 0xF0F0F0F0u);
+            ob[i] = (uint16_t)(four(w >> 7 & 0x01010101u) * 0x1111u);
+        }
+        return;
+    }
+    for (int i = 0; i < GBCV_W / 4; i++) {
+        uint32_t w;
+        memcpy(&w, px + 4 * i, 4);
+        const uint32_t was = d[i], now = w & 0x03030303u;
+        uint32_t old = ob[i];
+        if (!bg && !((was & 0xF0F0F0F0u) | (w & 0x80808080u) | old)) { d[i] = now * 5u; continue; }
+        ob[i] = (uint16_t)(old = old << 4 | four(was >> 7 & 0x01010101u));
+        const uint32_t obj = (was & 0x70707070u) << 1 | (w & 0x80808080u) >> 3;
+        const uint32_t x = obj ^ obj << 1;                         // bits 5-7: not as the frame before
+        uint32_t mix = x & x << 1 & x << 2 & 0x80808080u;
+        const uint32_t all = obj | (line ? d[i - GBCV_W / 4] : 0);  // here or in the line above
+        if (mix && all & 0x50505050u && all & 0xA0A0A0A0u) mix = 0;
+        if (bg) mix |= ~(obj << 3 | obj << 2) & 0x80808080u;       // no sprite now or in the last
+        uint32_t show = now, own = now;
+        if (mix) {
+            any = 1;
+            mix = bytes_of(mix);
+            show = (now & ~mix) | ((now + (was >> 2 & 0x03030303u) + 0x01010101u) >> 1 & 0x03030303u & mix);
+        }
+        if (!(all & 0x10101010u) && obj & 0x60606060u && old & 0xFFFFu)            // not now, but in the last or the one before
+            for (int k = 0; k < 4; k++) {
+                const uint32_t o = old >> (3 - k);
+                const uint32_t h = (obj >> (8 * k + 4) & 15) | (o & 1) << 4 | (o >> 4 & 1) << 5 | (o >> 8 & 1) << 6 | (o >> 12 & 1) << 7;
+                if (!(held[h >> 3] >> (h & 7) & 1)) continue;
+                const uint32_t m = 3u << 8 * k, v = was >> 2 & m;  // the sprite's shade, kept as this frame's own
+                show = (show & ~m) | v;
+                own = (own & ~m) | v;
+                any = 1;
+            }
+        d[i] = show | own << 2 | obj;
+    }
+    if (any) blended = BLEND_KEEP;
+}
+
+#if PEANUT_FULL_GBC_SUPPORT
+static uint8_t mix_tms[16][16];           // the colour halfway between two
+
+static void mix_init(void) {
+    for (int a = 1; a < 16; a++)
+        for (int b = 1; b <= a; b++) mix_tms[a][b] = mix_tms[b][a] = gbcv_mix(&gbplay_enc.look, (uint8_t)a, (uint8_t)b);
+}
+
+GBCV_HOT static void colours_line(unsigned line, const uint8_t *px, bool bg) {
+    uint16_t *ob = objs[line];
+    uint8_t *d = &gbplay_shades[line * GBCV_W];
+    uint32_t any = 0;
+    if (nothing(line, bg)) {
+        for (int i = 0; i < GBCV_W; i += 4) {
+            const uint32_t now = (uint32_t)pal_tms[px[i] & 63] | (uint32_t)pal_tms[px[i + 1] & 63] << 8 |
+                                 (uint32_t)pal_tms[px[i + 2] & 63] << 16 | (uint32_t)pal_tms[px[i + 3] & 63] << 24;
+            *(uint32_t *)(void *)(d + i) = now * 17u;
+        }
+        return;
+    }
+    for (int i = 0; i < GBCV_W / 4; i++, d += 4, px += 4) {
+        uint32_t w, was, now = (uint32_t)pal_tms[px[0] & 63] | (uint32_t)pal_tms[px[1] & 63] << 8 |
+                               (uint32_t)pal_tms[px[2] & 63] << 16 | (uint32_t)pal_tms[px[3] & 63] << 24;
+        memcpy(&w, px, 4);
+        const uint32_t o = four(w >> 5 & 0x01010101u);
+        uint32_t h = (uint32_t)ob[i] << 4 | o;
+        if (blend_new) h = o * 0x1111u;
+        ob[i] = (uint16_t)h;
+        uint32_t show = now, mix = 0;
+        if (gbplay_blend && !blend_new) {
+            const uint32_t x = h ^ h >> 4;
+            mix = x & x >> 4 & x >> 8 & 15;
+            const uint32_t all = h | (line ? ob[i - GBCV_W / 4] : 0);
+            if (mix && all & 0x0F0Fu && all & 0xF0F0u) mix = 0;
+            if (bg) mix |= ~(h | h >> 4) & 15;
+        }
+        if (mix) {
+            memcpy(&was, d, 4);
+            for (int k = 0; k < 4; k++)
+                if (mix >> (3 - k) & 1) {
+                    const uint32_t c = mix_tms[now >> (8 * k) & 15][was >> (8 * k + 4) & 15];
+                    show = (show & ~(255u << 8 * k)) | c << 8 * k;
+                }
+            any = 1;
+        }
+        show |= now << 4;
+        memcpy(d, &show, 4);
+    }
+    if (any) blended = BLEND_KEEP;
+}
+#endif
+
+// The Game Boy draws ten sprites on a line, the first ten in its list. A game
+// with more changes the list's order all the time, so each of them is left out
+// of some frames only, and here a picture could be made from those every time.
+// A sprite left out of this line that was drawn here in one of the last three
+// frames (up to two pixels away: it may be moving) is drawn after all. One
+// that's always left out stays out.
+static __attribute__((noinline)) void dropped_line(uint8_t *d, unsigned line, bool colour) {
+    (void)line;
+    for (int x = 0; x < GBCV_W; x++) {
+        if (!pgb_dropped[x]) continue;
+        const int a = x < 2 ? 0 : x - 2, b = x > GBCV_W - 3 ? GBCV_W - 1 : x + 2;
+        uint32_t was = 0;
+        for (int k = a; k <= b; k++) {
+#if PEANUT_FULL_GBC_SUPPORT
+            if (colour) was |= objs[line][k >> 2] >> (3 - (k & 3)) & 0x1110u;
+            else
+#endif
+            was |= d[k] & 0xE0u;
+        }
+        if (!was) continue;
+        // (its colour is this frame's own, too, for the next one to blend with)
+#if PEANUT_FULL_GBC_SUPPORT
+        if (colour) d[x] = (uint8_t)(pal_tms[pgb_dropped[x] & 63] * 17);
+        else
+#endif
+        d[x] = (uint8_t)((d[x] & 0xF0) | (pgb_dropped[x] & 3) * 5);
+        blended = BLEND_KEEP;
+    }
+}
+
 GBCV_HOT static void draw_line(struct gb_s *g, const uint8_t *px, const uint_fast8_t line) {
     uint8_t *d = &gbplay_shades[line * GBCV_W];
+    const bool bg = bg_turns(g, px, line) && gbplay_blend;
 #if PEANUT_FULL_GBC_SUPPORT
     if (g->cgb.cgbMode) {
         // px: palette entries (background 0-31, sprites 32-63)
@@ -117,13 +368,20 @@ GBCV_HOT static void draw_line(struct gb_s *g, const uint8_t *px, const uint_fas
                     pal_seen[i] = fp[i];
                     pal_tms[i] = gbcv_map_rgb(&gbplay_enc.look, fp[i]);
                 }
+            if (!pal_ok) mix_init();
             pal_ok = true;
         }
-        for (int x = 0; x < GBCV_W; x++) d[x] = pal_tms[px[x] & 63];
+        colours_line(line, px, bg);
         if (gbplay_on_line) gbplay_on_line(px, line, fp);
     } else
 #endif
-    for (int x = 0; x < GBCV_W; x++) d[x] = px[x] & 3;
+    shades_line(line, px, bg);
+    if (pgb_dropped_any && gbplay_blend)
+#if PEANUT_FULL_GBC_SUPPORT
+        dropped_line(d, line, g->cgb.cgbMode);
+#else
+        dropped_line(d, line, false);
+#endif
     if (line == GBCV_H - 1) drawn = true;
 }
 
@@ -165,6 +423,9 @@ bool gbplay_init(const uint8_t *r, uint32_t size, uint8_t *cart_ram, int look, v
     gbp = gb_mem;
     memset(gbp, 0, sizeof *gbp);
     pal_ok = false;
+    blend_new = true;
+    blended = bg_proof = bg_layers = 0;
+    held_init();
     rom = r;
     rom_size = size;
     rom_mask = 1;
@@ -243,7 +504,14 @@ size_t gbplay_frame(uint32_t f, uint8_t joy, uint8_t fire, uint8_t key, uint8_t 
     gbp->direct.joypad = b;
 
     // keypad 1-5: the picture, on the press
-    if (key != last_key) gbplay_look(look_key(key));
+    // 6: what flickers blended or as it is, with the border white or magenta for a moment
+    if (key != last_key) {
+        gbplay_look(look_key(key));
+        if (key == 0xE) {
+            gbplay_blend = !gbplay_blend;
+            gbplay_border(gbplay_blend ? 15 : 13, 20);
+        }
+    }
     last_key = key;
 
     // keypad 7 / 9 held for a second: save / load a state (once a hold)
@@ -262,16 +530,26 @@ size_t gbplay_frame(uint32_t f, uint8_t joy, uint8_t fire, uint8_t key, uint8_t 
     uint32_t t0 = clk ? clk() : 0, t1;
     while (gbplay_stats.gb_frames < due) {
         // catching up: only the last frame is shown, so only it is drawn
-        // (Peanut-GB skips a whole frame's lines; the window restarts at LY 0)
-        gbp->direct.frame_skip = gbplay_stats.gb_frames + 1 < due;
+        // (Peanut-GB skips a whole frame's lines; the window restarts at LY 0),
+        // unless something flickers: the frames blended are the last two.
+        // (To find that out when it's late all the time, eight in a row are
+        // drawn now and then.)
+        const bool last = gbplay_stats.gb_frames + 1 == due;
+        gbp->direct.frame_skip = !last && !blended && !(gbplay_blend && gbplay_stats.gb_frames % 96 < 8);
+        if (blended) blended--;
         gbp->display.frame_skip_count = 0;
         drawn = false;
         gb_run_frame(gbp);
+        blend_new = !drawn;
+        if (bg_proof >= 8) bg_layers = BLEND_KEEP;
+        else if (bg_layers) bg_layers--;
+        bg_proof = 0;
         gbplay_stats.gb_frames++;
         frame_base += GB_T;
         if (last_cycle < frame_base) last_cycle = frame_base;
         if (clk) { t1 = clk(); gbplay_stats.t_emulate += t1 - t0; t0 = t1; }
-        if (drawn) {
+        if (drawn && last) {
+            gbplay_enc.blended = blended != 0;
 #if PEANUT_FULL_GBC_SUPPORT
             if (gbp->cgb.cgbMode) gbcv_offer_colours(&gbplay_enc, gbplay_shades, gbplay_stats.gb_frames);
             else
@@ -527,6 +805,7 @@ bool gbplay_state_done(void) {
     tr.sent_noise = -1;
     pal_ok = false;
     drawn = false;
+    blend_new = true;
     ram_dirty = sav_ram ? ~0ull >> (64 - (sav_ram + 511) / 512) : 0;   // its cart RAM, to the .sav
     ram_changes++;
     return ld_c == ld_crc;

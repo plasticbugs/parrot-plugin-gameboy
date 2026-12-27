@@ -26,6 +26,8 @@ and the sound is minigb_apu (`vendor/`, THIRD-PARTY.md).
 ## Layout
 
 - `src/`: the plugin's code, and its icons (`*_icon.txt`, drawn as text).
+- `test/run.sh`: tests of the flicker blending on made-up pictures, no ROM
+  needed. What it does and why is in `src/gbplay.c`, "what flickers".
 - `vendor/`: the emulator or engine, as vendored from upstream. Keep changes
   there small and listed in THIRD-PARTY.md.
 - `sdk/`: a copy of the Parrot Cart SDK, from the commit in `sdk/SOURCE.txt`.

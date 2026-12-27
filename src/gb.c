@@ -16,9 +16,9 @@
 // cache, which is the PSRAM's alone (this plugin runs from SRAM).
 //
 // The controller: joystick = D-pad, left fire = B, right fire = A, # =
-// Start, * = Select; keypad 1-5 pick the look; 7 held for a second saves a
-// state, 9 loads it (the border turns yellow while it's held, then green,
-// cyan or red).
+// Start, * = Select; keypad 1-5 pick the look; 6 turns the flicker blending
+// off and on (gbplay.c); 7 held for a second saves a state, 9 loads it (the
+// border turns yellow while it's held, then green, cyan or red).
 //
 // USB game pads (cvpad.h; a Switch Pro Controller or a plain HID pad,
 // through a powered hub on the cart's USB port): D-pad or left stick =
