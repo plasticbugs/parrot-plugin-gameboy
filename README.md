@@ -16,6 +16,7 @@ On the ColecoVision controller:
 - Left fire is B, and right fire is A.
 - Keypad # is Start, and keypad * is Select.
 - Keypad 1 to 5 pick the colors. 1 is pea soup, 2 is gray, 3 is sky and 4 is sunset. 5 is full color, for Game Boy Color games.
+- Keypad 6 turns flicker blending off and on. The border turns white for on and magenta for off.
 - Hold keypad 7 for a second to save a state, or 9 to load it.
 - Press RESET on the console to go back to the menu, or hold both fire buttons and \* for 2 seconds (Select and Start on a USB pad).
 
@@ -28,6 +29,10 @@ On a USB pad:
 - Hold ZL for a second to save a state, or ZR to load it.
 
 A second pad controls the game too.
+
+## Flicker
+
+Many games show things on every other frame, and the Game Boy's slow screen blends them. Some draw a second background that way, or more sprites than the Game Boy can show at once. The console doesn't show every frame, so parts of the picture could be missing. The plugin blends them as the Game Boy's screen does. Things that blink on purpose still blink. Keypad 6 turns it off if a game looks better without it. It's on again the next time you start a game.
 
 ## Saves
 

@@ -16,6 +16,7 @@ On the ColecoVision controller:
 - Left fire is B, and right fire is A.
 - Keypad # is Start, and keypad * is Select.
 - Keypad 1 to 5 pick the colors. 1 is pea soup, 2 is gray, 3 is sky and 4 is sunset. 5 is full color, for Game Boy Color games.
+- Keypad 6 turns flicker blending off and on. The border turns white for on and magenta for off.
 - Hold keypad 7 for a second to save a state, or 9 to load it.
 - Press RESET on the console to go back to the menu, or hold both fire buttons and \* for 2 seconds (Select and Start on a USB pad).
 
